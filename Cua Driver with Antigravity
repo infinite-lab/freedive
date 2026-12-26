@@ -1,0 +1,475 @@
+# Set Up Cua Driver Safely with Antigravity on Any Laptop (`bounded` Mode)
+
+Give **Google Antigravity** hands and eyes on your laptop — **without** handing over the keys to your whole machine.
+
+This guide works on **any laptop** (macOS first, with Windows/Linux notes), uses **no hardcoded usernames**, locks the agent to **only 7 approved apps** (`bounded` mode), disables telemetry, and avoids every real-world setup trap.
+
+---
+
+## Fastest Path: Paste This Into Antigravity
+
+Pick the prompt for your OS and paste it into Antigravity on a fresh laptop:
+
+### macOS Prompt
+> Install `cua-driver` (`--no-connect --no-test --no-modify-path`), disable telemetry and reset the installation ID, create a `bounded` v3 capability manifest at `~/.config/cua-driver/capability-manifest.yaml` allowing **only** Finder, Notes, Safari, TextEdit, Music, Calendar, and Reminders (with `desktop.display: false`, `idle_timeout: 30m`, `expires_after: 8h`, and no `kill_app`, `run_script`, `clipboard_read`, `set_config`, or `browser_cdp`), merge `cua-driver` into `~/.gemini/config/mcp_config.json` with absolute paths for my `$HOME` and **no** `autoApprove` rules, validate that unlisted apps are denied, and tell me when to run `cua-driver permissions grant`.
+
+### Windows Prompt
+> Install `cua-driver` on Windows via PowerShell (`irm https://cua.ai/driver/install.ps1 | iex`), disable telemetry, reset the installation ID, and disable autostart (`cua-driver autostart disable`). Create a `bounded` v3 capability manifest at `%USERPROFILE%\.config\cua-driver\capability-manifest.yaml` allowing **only** canonical executable paths for File Explorer (`C:\Windows\explorer.exe`), Notepad (`C:\Windows\System32\notepad.exe`), and Microsoft Edge (`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`) — verify exact paths on this machine first — with `desktop.display: false`, `idle_timeout: 30m`, `expires_after: 8h`, and no `kill_app`, `run_script`, `clipboard_read`, `set_config`, or `browser_cdp`. Merge `cua-driver` into `%USERPROFILE%\.gemini\config\mcp_config.json` with absolute paths and **no** `autoApprove` rules, start the daemon in `bounded` mode, verify `cua-driver status` shows `bounded`, and verify `cmd.exe` is denied. Then tell me to restart Antigravity once.
+
+Want to run it yourself step by step? Follow the 5 steps below (about 3 minutes).
+
+---
+
+## How It Works
+
+`cua-driver` does not listen to your microphone. Pair it with **macOS Dictation** (or Antigravity voice input), and Antigravity calls `cua-driver` through a strict allowlist:
+
+```mermaid
+flowchart LR
+    V["Voice or Text\n(Dictation / Antigravity)"] --> A["Antigravity Agent"]
+    A --> M["cua-driver (bounded mode)\n+ capability-manifest.yaml"]
+    M -- "In allowlist (7 apps)" --> O["macOS Accessibility (AX)\n+ Agent Cursor Overlay"]
+    M -- "Anything else" --> X["Denied automatically"]
+```
+
+| Mode | Scope | Best For |
+|---|---|---|
+| **`bounded`** | **Deny-by-default.** Only listed tools and apps work; agent cannot widen permissions. | **Daily driver laptop & voice control** |
+| **`standard`** | Broad app automation (still blocks OS password/permission prompts). | Supervised dev tasks |
+| **`unrestricted`** | Bypasses safety gates. | Disposable VMs only |
+
+---
+
+## Step 1: Install `cua-driver` & Turn Off Telemetry
+
+**macOS / Linux:**
+
+```bash
+/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- \
+  --no-connect --no-test --no-modify-path
+```
+
+*(Note: If you see a warning that `cosign` is not installed, the installer still verifies the archive against `SHA256SUMS` automatically.)*
+
+**Disable telemetry and erase the local installation ID:**
+
+```bash
+CUA="$(command -v cua-driver || echo "$HOME/.local/bin/cua-driver")"
+"$CUA" telemetry disable
+"$CUA" telemetry reset-id
+"$CUA" telemetry status
+```
+
+Expected:
+
+```text
+Telemetry: disabled (source: persisted)
+Installation ID: not created
+```
+
+---
+
+## Step 2: Create the Safe 7-App Manifest
+
+This creates `~/.config/cua-driver/capability-manifest.yaml` allowing **only**:
+**Finder, Notes, Safari, TextEdit, Music, Calendar, Reminders.**
+
+```bash
+mkdir -p "$HOME/.config/cua-driver"
+cat > "$HOME/.config/cua-driver/capability-manifest.yaml" <<'EOF'
+# Cua Driver capability manifest (bounded mode — deny-by-default)
+# Docs: https://cua.ai/docs/cua-driver
+#
+# Allowed apps (ONLY these 7):
+#   Finder, Notes, Safari, TextEdit, Music, Calendar, Reminders
+#
+# Add/remove an app by macOS bundle ID:
+#   osascript -e 'id of app "AppName"'
+#
+# On Windows/Linux, replace `bundle_id` with the canonical executable path.
+
+version: 3
+expires_after: 8h
+idle_timeout: 30m
+
+allow:
+  tools:
+    - start_session
+    - end_session
+    - get_session
+    - list_sessions
+    - list_apps
+    - list_windows
+    - launch_app
+    - get_window_state
+    - verify_state
+    - click
+    - type_text
+    - press_key
+    - scroll
+    - drag
+    - set_value
+    - invoke_menu
+    - set_window_frame
+    - check_permissions
+    - health_report
+    - get_guide
+
+resources:
+  apps:
+    - bundle_id: com.apple.finder
+      launch: true
+    - bundle_id: com.apple.Notes
+      launch: true
+    - bundle_id: com.apple.Safari
+      launch: true
+    - bundle_id: com.apple.TextEdit
+      launch: true
+    - bundle_id: com.apple.Music
+      launch: true
+    - bundle_id: com.apple.iCal
+      launch: true
+    - bundle_id: com.apple.reminders
+      launch: true
+  desktop:
+    display: false
+EOF
+```
+
+> [!TIP]
+> **Windows / Linux note:** Replace each `bundle_id` entry under `resources.apps` with the app's canonical absolute executable path (for example, `path: /usr/bin/firefox` or `C:\Program Files\...`). Check `cua-driver serve --permission-mode bounded ...` to confirm parsing.
+
+---
+
+## Step 3: Wire It Into Antigravity (Works on Any Username)
+
+JSON config files **do not expand `$HOME` or `~`**. Run this snippet to safely merge `cua-driver` into `~/.gemini/config/mcp_config.json` with **your** real absolute paths — without touching any other MCP servers and **without** adding `autoApprove` rules:
+
+```bash
+python3 - <<'PY'
+import json, os, pathlib, shutil
+
+cfg_path = pathlib.Path.home() / ".gemini" / "config" / "mcp_config.json"
+cfg_path.parent.mkdir(parents=True, exist_ok=True)
+data = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+servers = data.setdefault("mcpServers", {})
+
+cua_bin = shutil.which("cua-driver") or str(pathlib.Path.home() / ".local" / "bin" / "cua-driver")
+manifest = str(pathlib.Path.home() / ".config" / "cua-driver" / "capability-manifest.yaml")
+
+servers["cua-driver"] = {
+    "command": cua_bin,
+    "args": ["mcp"],
+    "env": {
+        "CUA_DRIVER_PERMISSION_MODE": "bounded",
+        "CUA_DRIVER_CAPABILITY_MANIFEST_FILE": manifest,
+        "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED": "1",
+        "CUA_TELEMETRY": "0",
+        "DO_NOT_TRACK": "1",
+    },
+}
+
+cfg_path.write_text(json.dumps(data, indent=2) + "\n")
+print("Updated:", cfg_path)
+print("cua-driver:", cua_bin)
+print("manifest:", manifest)
+PY
+```
+
+**Restart Antigravity** (IDE or `agy` CLI) so it loads the new MCP server.
+
+---
+
+## Step 4: Grant macOS Permissions & Lock Back to `bounded` Mode
+
+Run:
+
+```bash
+cua-driver permissions grant
+```
+
+A guided window opens for two toggles in **System Settings → Privacy & Security**:
+1. **Accessibility** → turn **on** for **Cua Driver**
+2. **Screen Recording** → turn **on** for **Cua Driver**
+
+When prompted for direct screenshot capture, click **Allow**. The command automatically takes a test screenshot and prints:
+`✅ All set. Cua Driver can now use this Mac.`
+
+> [!WARNING]
+> **Critical step — don't skip this!**
+> `cua-driver permissions grant` starts the daemon in **`standard`** mode by default. Stop it immediately and restart in **`bounded`** mode:
+
+```bash
+cua-driver stop
+nohup cua-driver serve \
+  --permission-mode bounded \
+  --capability-manifest "$HOME/.config/cua-driver/capability-manifest.yaml" \
+  --approve-capability-manifest >/dev/null 2>&1 &
+sleep 2
+cua-driver status
+```
+
+Confirm these three lines in the output:
+- `capture_ready: true`
+- `permission mode: bounded (trusted_startup_configuration)`
+- `capability manifest: configured=true, approved_at_startup=true, valid=true`
+
+---
+
+## Step 5: Verify That Everything Else Is Blocked
+
+Run this 5-second safety test:
+
+```bash
+cua-driver call launch_app '{"bundle_id":"com.apple.Preview"}'
+cua-driver call launch_app '{"bundle_id":"com.google.Chrome"}'
+cua-driver call launch_app '{"bundle_id":"com.apple.Terminal"}'
+```
+
+Every one should return:
+
+```text
+Permission denied: launch_app bundle_id '...' is outside the capability manifest
+```
+
+---
+
+## Windows Setup (PowerShell)
+
+On Windows, `cua-driver` uses canonical **executable paths** instead of macOS `bundle_id`s, and Antigravity reads MCP config from `%USERPROFILE%\.gemini\config\mcp_config.json`.
+
+### W1. Install & Disable Telemetry
+
+Open **PowerShell** and run:
+
+```powershell
+irm https://cua.ai/driver/install.ps1 | iex
+cua-driver telemetry disable
+cua-driver telemetry reset-id
+cua-driver telemetry status
+```
+
+If you don't want a background logon task starting in `standard` mode automatically:
+
+```powershell
+cua-driver autostart disable
+```
+
+### W2. Create the Windows `bounded` Manifest
+
+Allow only safe built-in equivalents (File Explorer, Notepad, Edge — edit paths to match your machine; verify any path with `(Get-Command app.exe).Source` or `where.exe`):
+
+```powershell
+$manifestDir = "$HOME\.config\cua-driver"
+New-Item -ItemType Directory -Force -Path $manifestDir | Out-Null
+
+@'
+# Cua Driver capability manifest for Windows (bounded mode — deny-by-default)
+# Docs: https://cua.ai/docs/cua-driver
+#
+# Replace or add apps using canonical absolute executable paths.
+# Find a path in PowerShell with: (Get-Command app.exe).Source
+
+version: 3
+expires_after: 8h
+idle_timeout: 30m
+
+allow:
+  tools:
+    - start_session
+    - end_session
+    - get_session
+    - list_sessions
+    - list_apps
+    - list_windows
+    - launch_app
+    - get_window_state
+    - verify_state
+    - click
+    - type_text
+    - press_key
+    - scroll
+    - drag
+    - set_value
+    - invoke_menu
+    - set_window_frame
+    - check_permissions
+    - health_report
+    - get_guide
+
+resources:
+  apps:
+    - path: C:\Windows\explorer.exe
+      launch: true
+    - path: C:\Windows\System32\notepad.exe
+      launch: true
+    - path: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+      launch: true
+  desktop:
+    display: false
+'@ | Set-Content -Path "$manifestDir\capability-manifest.yaml" -Encoding utf8
+```
+
+*(Never add `powershell.exe`, `cmd.exe`, password managers, or editors to `resources.apps`.)*
+
+### W3. Merge Into Antigravity's `mcp_config.json`
+
+Run this in PowerShell (preserves existing MCP servers, resolves your real `%USERPROFILE%` paths, and adds **no** `autoApprove` rules):
+
+```powershell
+$cfgDir = "$HOME\.gemini\config"
+$cfgPath = "$cfgDir\mcp_config.json"
+New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+
+$cuaBin = (Get-Command cua-driver).Source
+$manifest = "$HOME\.config\cua-driver\capability-manifest.yaml"
+
+$data = if (Test-Path $cfgPath) {
+    Get-Content $cfgPath -Raw | ConvertFrom-Json
+} else {
+    [PSCustomObject]@{}
+}
+if (-not $data.PSObject.Properties["mcpServers"]) {
+    $data | Add-Member -MemberType NoteProperty -Name "mcpServers" -Value ([PSCustomObject]@{})
+}
+
+$entry = [PSCustomObject]@{
+    command = $cuaBin
+    args    = @("mcp")
+    env     = [PSCustomObject]@{
+        CUA_DRIVER_PERMISSION_MODE             = "bounded"
+        CUA_DRIVER_CAPABILITY_MANIFEST_FILE    = $manifest
+        CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED = "1"
+        CUA_TELEMETRY                          = "0"
+        DO_NOT_TRACK                           = "1"
+    }
+}
+
+$data.mcpServers | Add-Member -MemberType NoteProperty -Name "cua-driver" -Value $entry -Force
+$data | ConvertTo-Json -Depth 10 | Set-Content -Path $cfgPath -Encoding utf8
+Write-Host "Updated: $cfgPath"
+```
+
+**Restart Antigravity** to pick up the new MCP server.
+
+### W4. Start in `bounded` Mode & Verify
+
+```powershell
+cua-driver stop
+Start-Process -NoNewWindow -FilePath (Get-Command cua-driver).Source -ArgumentList @(
+  "serve",
+  "--permission-mode", "bounded",
+  "--capability-manifest", "$HOME\.config\cua-driver\capability-manifest.yaml",
+  "--approve-capability-manifest"
+)
+Start-Sleep -Seconds 2
+cua-driver status
+```
+
+Verify unlisted apps are blocked (for example, `cmd.exe` or `powershell.exe`):
+
+```powershell
+cua-driver call launch_app '{"path":"C:\\Windows\\System32\\cmd.exe"}'
+```
+
+Expected: `Permission denied` / outside the capability manifest.
+
+---
+
+## Troubleshooting: Every Gotcha Solved
+
+| Problem / Error | Why It Happens | Exact Fix |
+|---|---|---|
+| `permission mode: standard` after setup | `cua-driver permissions grant` launches the daemon in `standard` mode | Run `cua-driver stop`, then start with `serve --permission-mode bounded --capability-manifest ... --approve-capability-manifest` |
+| `unknown field windows` or `terminate` | Manifest v3 schema (`0.86.0`) only allows `apps`, `browser`, `desktop`, `files`, `processes`, `driver_configuration`, `clipboard` under `resources` | Remove those fields and use the manifest in Step 2 |
+| `authorization context idle timeout exceeded` | Your safety `idle_timeout: 30m` elapsed | Restart the daemon in `bounded` mode (`cua-driver stop && ... serve ...`) |
+| `launch_app name 'Safari' is outside the capability manifest` | Compact MCP `apps` tool passes display names instead of `bundle_id` | Call `cua-driver call launch_app '{"bundle_id":"com.apple.Safari"}'` |
+| `desktop display observation is outside the capability manifest` | `desktop.display: false` blocks full-screen window discovery (by design) | Pass exact `pid` and `window_id` from `launch_app` to `get_window_state` |
+| `stale_element_token` or `window_never_read` | Snapshots & cursor overlays belong to the session that read them | Call `start_session`, then pass the same `"session":"<name>"` to every call |
+| Click inside a web iframe does nothing | Cross-origin iframes (e.g., Google Payments) ignore background `AXPress` | Retry that click with `"delivery_mode":"foreground"` |
+| `PARTIAL TREE` on complex web pages | Default `max_elements` / `timeout_ms` budget hit | Pass `"max_elements": 600, "timeout_ms": 5000` to `get_window_state` |
+| Warning: `cosign is not installed` | Optional signature tool missing | Safe to ignore (SHA-256 is already verified), or install `cosign` and pass `--require-signature` |
+
+---
+
+## Add or Remove an App Later
+
+1. Find the app's macOS bundle ID:
+   ```bash
+   osascript -e 'id of app "Spotify"'
+   ```
+2. Add or remove it under `resources.apps` in `~/.config/cua-driver/capability-manifest.yaml`.
+3. Restart in `bounded` mode and check the new `sha256`:
+   ```bash
+   cua-driver stop && nohup cua-driver serve --permission-mode bounded --capability-manifest "$HOME/.config/cua-driver/capability-manifest.yaml" --approve-capability-manifest >/dev/null 2>&1 &
+   sleep 2 && cua-driver status
+   ```
+
+---
+
+## Do You Need to Restart Antigravity?
+
+| What You Changed | Restart Antigravity? | Restart `cua-driver` Daemon? |
+|---|---|---|
+| First-time `mcp_config.json` edit | **Yes (once)** — Antigravity reads MCP servers at startup | Yes |
+| Added/removed an app in `capability-manifest.yaml` | **No** | **Yes** (`cua-driver stop`, then `serve --permission-mode bounded ...`) |
+| Hit the 30-minute `idle_timeout` | **No** | **Yes** |
+| Granted macOS permissions (`permissions grant`) | **No** | **Yes** (switch back from `standard` to `bounded`) |
+| Toggled telemetry off | **No** | No (persisted immediately) |
+
+---
+
+## Example Prompts to Use (Voice or Text)
+
+Press **macOS Dictation** (double-tap `Fn`/Globe) or Antigravity voice input, speak any of these, and send:
+
+- **Safari (research):** *"Launch Safari with `cua-driver`, open a new tab, go to `https://dsapatterns.io/ai-engineering`, and summarize the page."*
+- **Safari (account check — read-only):** *"Read the notifications and pending issues on the open Play Console tab in Safari. Do not click Submit."*
+- **Safari (guided form fill):** *"Open the form in Safari, read every question, wait for my answers, fill only what I confirm, and stop before Submit."*
+- **Notes:** *"Open Notes, create a note titled 'Today', and add 3 bullets: finish PR review, test build, gym."*
+- **Reminders / Calendar:** *"Add a reminder for 7 PM today: Call Mom."*
+- **TextEdit:** *"Open TextEdit and draft a clean follow-up email referencing our meeting notes."*
+- **Finder:** *"Open Finder and show what's in my Downloads window."*
+- **Music:** *"Open Music and pause playback."*
+
+---
+
+## How to Harden Safari Security Even Further
+
+Allowing **Safari** is powerful — it can see whatever tabs are logged in inside Safari. Use these layers to minimize risk:
+
+1. **Create a dedicated Safari Profile for AI tasks** *(best single upgrade)*:
+   - In Safari: **Settings → Profiles → Start Using Profiles** → create an **`AI Agent`** profile.
+   - Keep **banking, primary email, password managers, crypto, and 2FA** strictly in your **Personal** profile — never logged in inside the **`AI Agent`** profile.
+2. **Turn off AutoFill in the AI Profile:**
+   - **Safari → Settings → AutoFill** → uncheck **User names and passwords**, **Credit cards**, and **Other forms** (or store passwords in a separate manager that isn't in `capability-manifest.yaml`).
+3. **Use a separate Safari window for agent tasks:**
+   - Leave sensitive tabs closed or in a different Safari window so the agent only reads the exact `window_id` it's working on.
+4. **Watch out for prompt injection on the web:**
+   - Never ask the agent to read untrusted web pages, spam, or unknown PDFs in the same window as logged-in admin dashboards. Hidden text on a webpage can try to instruct the agent to click unintended buttons.
+5. **Keep human-in-the-loop approvals on:**
+   - Do **not** add `autoApprove` rules in `mcp_config.json`.
+   - Always review and click **Submit** yourself for payments, KYC, tax forms, legal declarations, and account changes.
+6. **Enable Safari privacy protections:**
+   - Turn on **Prevent cross-site tracking** and **Fraudulent website warning** (**Safari → Settings → Privacy / Security**).
+7. **Shut down when done:**
+   - End any visible cursor session with `cua-driver call end_session '{"session":"<name>"}'` or stop the daemon with `cua-driver stop`.
+
+---
+
+## Quick Command Cheat Sheet
+
+| Action | Command |
+|---|---|
+| Check mode, PID & manifest hash | `cua-driver status` |
+| Check macOS permissions | `cua-driver permissions status` |
+| Check telemetry is off | `cua-driver telemetry status` |
+| Clear a session's agent cursor | `cua-driver call end_session '{"session":"safari-demo"}'` |
+| **Emergency stop all active sessions** | `cua-driver revoke --all` |
+| Stop the daemon completely | `cua-driver stop` |
+
+---
+
+## Safety Rule of Thumb
+
+Let Antigravity **inspect pages, navigate menus, and pre-fill fields you confirm**. Keep **you** in the loop for anything irreversible: KYC uploads, OTPs, passwords, banking, tax declarations, legal signatures, and final **Submit** buttons.
